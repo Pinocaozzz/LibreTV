@@ -269,11 +269,22 @@ export async function onRequest(context) {
                  throw new Error(`HTTP error ${response.status}: ${response.statusText}. URL: ${targetUrl}. Body: ${errorBody.substring(0, 150)}`);
             }
 
-            // 读取响应内容为文本
-            const content = await response.text();
             const contentType = response.headers.get('Content-Type') || '';
+
+            // 二进制内容（图片/视频/音频）必须按字节读取：response.text() 会做 UTF-8 解码，
+            // 破坏非文本字节（实测 jpg 17456 字节经 text() 后变成 31294 字节且不可用）
+            const isBinary = /^\s*(image|video|audio)\//i.test(contentType) ||
+                /^\s*application\/octet-stream/i.test(contentType);
+            if (isBinary) {
+                const buffer = await response.arrayBuffer();
+                logDebug(`请求成功(二进制): ${targetUrl}, Content-Type: ${contentType}, 字节数: ${buffer.byteLength}`);
+                return { content: buffer, contentType, responseHeaders: response.headers, isBinary: true };
+            }
+
+            // 文本内容（m3u8 / json / html 等）
+            const content = await response.text();
             logDebug(`请求成功: ${targetUrl}, Content-Type: ${contentType}, 内容长度: ${content.length}`);
-            return { content, contentType, responseHeaders: response.headers }; // 同时返回原始响应头
+            return { content, contentType, responseHeaders: response.headers, isBinary: false }; // 同时返回原始响应头
 
         } catch (error) {
              logDebug(`请求彻底失败: ${targetUrl}: ${error.message}`);
@@ -539,10 +550,11 @@ export async function onRequest(context) {
         }
 
         // --- 实际请求 ---
-        const { content, contentType, responseHeaders } = await fetchContentWithType(targetUrl);
+        const { content, contentType, responseHeaders, isBinary } = await fetchContentWithType(targetUrl);
 
         // --- 写入缓存 (KV) ---
-        if (kvNamespace) {
+        // 二进制内容不写入 KV：KV 只存字符串，ArrayBuffer 会被 JSON.stringify 成 {}
+        if (kvNamespace && !isBinary) {
              try {
                  const headersToCache = {};
                  responseHeaders.forEach((value, key) => { headersToCache[key.toLowerCase()] = value; });
